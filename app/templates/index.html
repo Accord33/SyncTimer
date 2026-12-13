@@ -148,6 +148,55 @@
             font-size: 1em;
         }
 
+        .mode-tabs {
+            display: flex;
+            justify-content: center;
+            gap: 8px;
+            margin: 0 0 30px;
+        }
+
+        .mode-tab {
+            background: #f0f0f0;
+            color: #333;
+            border: 1px solid #ccc;
+            padding: 12px 24px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 1.2em;
+        }
+
+        .mode-tab.active {
+            background: #007cba;
+            border-color: #007cba;
+            color: white;
+        }
+
+        [hidden] {
+            display: none !important;
+        }
+
+        .laps {
+            width: 100%;
+            max-width: 480px;
+            margin: 30px auto 0;
+            border-collapse: collapse;
+            font-family: monospace;
+            font-size: 1.3em;
+        }
+
+        .laps th,
+        .laps td {
+            padding: 8px 12px;
+            border-bottom: 1px solid #eee;
+            text-align: right;
+        }
+
+        .laps th {
+            font-family: Arial, sans-serif;
+            font-weight: normal;
+            color: #666;
+        }
+
         @media (max-width: 600px) {
             body {
                 padding: 10px;
@@ -173,7 +222,12 @@
 </head>
 <body>
     <div class="container">
-        <h1>タイマー</h1>
+        <h1 id="modeTitle">タイマー</h1>
+
+        <div class="mode-tabs">
+            <button class="mode-tab active" id="timerTab" onclick="showMode('timer')">タイマー</button>
+            <button class="mode-tab" id="stopwatchTab" onclick="showMode('stopwatch')">ストップウォッチ</button>
+        </div>
 
         <div class="share-area">
             <label for="shareUrl">このタイマーを共有</label>
@@ -183,6 +237,7 @@
             </div>
         </div>
         
+        <div id="timerPanel">
         <div class="timer-display" id="timerDisplay">00:00</div>
         
         <div class="status" id="statusDisplay">停止中</div>
@@ -203,6 +258,25 @@
             <button class="button" id="pauseBtn" onclick="pauseTimer()" disabled>一時停止</button>
             <button class="button" id="resumeBtn" onclick="resumeTimer()" disabled>再開</button>
             <button class="button" id="stopBtn" onclick="stopTimer()" disabled>停止</button>
+        </div>
+        </div>
+
+        <div id="stopwatchPanel" hidden>
+            <div class="timer-display" id="stopwatchDisplay">00:00.00</div>
+
+            <div>
+                <button class="button" id="swStartBtn" onclick="socket.emit('stopwatch_start')">開始</button>
+                <button class="button" id="swPauseBtn" onclick="socket.emit('stopwatch_pause')" disabled>一時停止</button>
+                <button class="button" id="swLapBtn" onclick="socket.emit('stopwatch_lap')" disabled>ラップ</button>
+                <button class="button" id="swResetBtn" onclick="socket.emit('stopwatch_reset')" disabled>リセット</button>
+            </div>
+
+            <table class="laps" id="lapTable" hidden>
+                <thead>
+                    <tr><th>ラップ</th><th>区間</th><th>合計</th></tr>
+                </thead>
+                <tbody id="lapList"></tbody>
+            </table>
         </div>
     </div>
 
@@ -405,6 +479,99 @@
             Notification.requestPermission();
         }
         
+        // ストップウォッチ。経過時間はサーバーから受け取り、表示の間だけ手元で進める。
+        const stopwatch = {
+            elapsed: 0,
+            isRunning: false,
+            laps: [],
+            receivedAt: 0,
+            frameRequested: false
+        };
+
+        socket.on('stopwatch_update', function(data) {
+            stopwatch.elapsed = data.elapsed;
+            stopwatch.isRunning = data.is_running;
+            stopwatch.laps = data.laps;
+            stopwatch.receivedAt = performance.now();
+            updateStopwatchButtons();
+            renderLaps();
+            if (!stopwatch.frameRequested) {
+                renderStopwatch();
+            }
+        });
+
+        function currentStopwatchElapsed() {
+            if (!stopwatch.isRunning) {
+                return stopwatch.elapsed;
+            }
+            return stopwatch.elapsed + (performance.now() - stopwatch.receivedAt) / 1000;
+        }
+
+        function formatStopwatch(totalSeconds) {
+            const centiseconds = Math.floor(totalSeconds * 100);
+            const hours = Math.floor(centiseconds / 360000);
+            const minutes = Math.floor(centiseconds / 6000) % 60;
+            const seconds = Math.floor(centiseconds / 100) % 60;
+            const fraction = centiseconds % 100;
+            const pad = (value) => value.toString().padStart(2, '0');
+            const text = `${pad(minutes)}:${pad(seconds)}.${pad(fraction)}`;
+            return hours > 0 ? `${hours}:${text}` : text;
+        }
+
+        function renderStopwatch() {
+            stopwatch.frameRequested = false;
+            document.getElementById('stopwatchDisplay').textContent = formatStopwatch(currentStopwatchElapsed());
+            if (stopwatch.isRunning) {
+                stopwatch.frameRequested = true;
+                requestAnimationFrame(renderStopwatch);
+            }
+        }
+
+        function updateStopwatchButtons() {
+            const hasTime = stopwatch.elapsed > 0;
+            const startBtn = document.getElementById('swStartBtn');
+            startBtn.disabled = stopwatch.isRunning;
+            startBtn.textContent = hasTime ? '再開' : '開始';
+            document.getElementById('swPauseBtn').disabled = !stopwatch.isRunning;
+            document.getElementById('swLapBtn').disabled = !stopwatch.isRunning;
+            document.getElementById('swResetBtn').disabled = stopwatch.isRunning || !hasTime;
+        }
+
+        function renderLaps() {
+            const lapList = document.getElementById('lapList');
+            lapList.replaceChildren();
+            for (let i = stopwatch.laps.length - 1; i >= 0; i--) {
+                const total = stopwatch.laps[i];
+                const split = total - (i > 0 ? stopwatch.laps[i - 1] : 0);
+                const row = document.createElement('tr');
+                for (const text of [String(i + 1), formatStopwatch(split), formatStopwatch(total)]) {
+                    const cell = document.createElement('td');
+                    cell.textContent = text;
+                    row.appendChild(cell);
+                }
+                lapList.appendChild(row);
+            }
+            document.getElementById('lapTable').hidden = stopwatch.laps.length === 0;
+        }
+
+        // 表示の切り替えは各自の画面だけ。どちらの状態も部屋で共有される。
+        function showMode(mode) {
+            const isStopwatch = mode === 'stopwatch';
+            document.getElementById('timerPanel').hidden = isStopwatch;
+            document.getElementById('stopwatchPanel').hidden = !isStopwatch;
+            document.getElementById('timerTab').classList.toggle('active', !isStopwatch);
+            document.getElementById('stopwatchTab').classList.toggle('active', isStopwatch);
+            document.getElementById('modeTitle').textContent = isStopwatch ? 'ストップウォッチ' : 'タイマー';
+            if (window.location.hash !== (isStopwatch ? '#stopwatch' : '')) {
+                history.replaceState(null, '', isStopwatch ? '#stopwatch' : window.location.pathname);
+            }
+            shareUrl.value = window.location.href;
+        }
+
+        if (window.location.hash === '#stopwatch') {
+            showMode('stopwatch');
+        }
+
         // 初期状態の更新
         updateDisplay();
         updateButtons();

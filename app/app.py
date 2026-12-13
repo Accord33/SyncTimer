@@ -16,6 +16,9 @@ ROOM_IDLE_TIMEOUT = 60 * 60
 ROOM_CLEANUP_INTERVAL = 60
 MAX_TIMER_DURATION = 24 * 60 * 60
 ROOM_ID_PATTERN = re.compile(r'^[0-9a-f]{16}$')
+MAX_LAPS = 100
+# ストップウォッチ用の時計。テストで差し替える。
+clock = time.monotonic
 rooms = {}
 rooms_lock = threading.RLock()
 
@@ -29,6 +32,34 @@ def new_room_state():
         'remaining_time': 0,
         'last_activity': datetime.now(),
         'connected_clients': 0,
+        'stopwatch': new_stopwatch_state(),
+    }
+
+
+def new_stopwatch_state():
+    """ストップウォッチの初期状態を作成する。"""
+    return {
+        'is_running': False,
+        'started_at': None,  # clock() の値
+        'accumulated': 0.0,
+        'laps': [],
+    }
+
+
+def stopwatch_elapsed(stopwatch, now=None):
+    """ストップウォッチの経過秒数を返す。"""
+    elapsed = stopwatch['accumulated']
+    if stopwatch['is_running'] and stopwatch['started_at'] is not None:
+        elapsed += (now if now is not None else clock()) - stopwatch['started_at']
+    return elapsed
+
+
+def stopwatch_update(stopwatch, now=None):
+    """クライアントへ送るストップウォッチの状態を作成する。"""
+    return {
+        'elapsed': stopwatch_elapsed(stopwatch, now),
+        'is_running': stopwatch['is_running'],
+        'laps': list(stopwatch['laps']),
     }
 
 
@@ -48,6 +79,7 @@ def cleanup_rooms(now=None):
             room_id
             for room_id, state in rooms.items()
             if not state['is_running']
+            and not state['stopwatch']['is_running']
             and state['connected_clients'] == 0
             and (now - state['last_activity']).total_seconds() > ROOM_IDLE_TIMEOUT
         ]
@@ -164,9 +196,11 @@ def handle_connect():
             return False
         state['connected_clients'] += 1
         state['last_activity'] = datetime.now()
-        state = state.copy()
+        timer = room_update(state)
+        stopwatch = stopwatch_update(state['stopwatch'])
     join_room(room_id)
-    emit('timer_update', room_update(state))
+    emit('timer_update', timer)
+    emit('stopwatch_update', stopwatch)
 
 
 @socketio.on('disconnect')
@@ -281,6 +315,80 @@ def handle_resume_timer():
     socketio.emit('timer_resumed', {
         'remaining_time': remaining_time,
     }, to=room_id)
+
+
+def change_stopwatch(action):
+    """現在の部屋のストップウォッチを操作し、変化があれば部屋全体へ送る。"""
+    room_id = current_room_id()
+    if not room_id:
+        return
+
+    with rooms_lock:
+        state = rooms.get(room_id)
+        if state is None:
+            return
+        now = clock()
+        if not action(state['stopwatch'], now):
+            return
+        state['last_activity'] = datetime.now()
+        update = stopwatch_update(state['stopwatch'], now)
+
+    socketio.emit('stopwatch_update', update, to=room_id)
+
+
+def start_stopwatch(stopwatch, now):
+    if stopwatch['is_running']:
+        return False
+    stopwatch['is_running'] = True
+    stopwatch['started_at'] = now
+    return True
+
+
+def pause_stopwatch(stopwatch, now):
+    if not stopwatch['is_running']:
+        return False
+    stopwatch['accumulated'] = stopwatch_elapsed(stopwatch, now)
+    stopwatch['is_running'] = False
+    stopwatch['started_at'] = None
+    return True
+
+
+def reset_stopwatch(stopwatch, now):
+    if stopwatch['is_running']:
+        return False
+    stopwatch.update(new_stopwatch_state())
+    return True
+
+
+def lap_stopwatch(stopwatch, now):
+    if not stopwatch['is_running'] or len(stopwatch['laps']) >= MAX_LAPS:
+        return False
+    stopwatch['laps'].append(stopwatch_elapsed(stopwatch, now))
+    return True
+
+
+@socketio.on('stopwatch_start')
+def handle_stopwatch_start():
+    """ストップウォッチを開始（再開）する。"""
+    change_stopwatch(start_stopwatch)
+
+
+@socketio.on('stopwatch_pause')
+def handle_stopwatch_pause():
+    """ストップウォッチを一時停止する。"""
+    change_stopwatch(pause_stopwatch)
+
+
+@socketio.on('stopwatch_reset')
+def handle_stopwatch_reset():
+    """一時停止中のストップウォッチを0に戻し、ラップを消す。"""
+    change_stopwatch(reset_stopwatch)
+
+
+@socketio.on('stopwatch_lap')
+def handle_stopwatch_lap():
+    """動いているストップウォッチのラップを記録する。"""
+    change_stopwatch(lap_stopwatch)
 
 
 if __name__ == '__main__':

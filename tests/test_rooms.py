@@ -158,3 +158,89 @@ def test_malformed_room_id_is_not_served():
     response = app.test_client().get("/room/not-a-generated-room-id")
 
     assert response.status_code == 404
+
+
+def stopwatch_updates(client):
+    return [event["args"][0] for event in client.get_received() if event["name"] == "stopwatch_update"]
+
+
+def test_new_client_receives_stopwatch_state():
+    room_id = create_room()
+    client = socketio.test_client(app, query_string=f"room_id={room_id}")
+
+    updates = stopwatch_updates(client)
+
+    assert updates == [{"elapsed": 0.0, "is_running": False, "laps": []}]
+    client.disconnect()
+
+
+def test_stopwatch_is_shared_within_room_and_isolated_between_rooms():
+    room_id = create_room()
+    other_room_id = create_room()
+    first = socketio.test_client(app, query_string=f"room_id={room_id}")
+    second = socketio.test_client(app, query_string=f"room_id={room_id}")
+    other = socketio.test_client(app, query_string=f"room_id={other_room_id}")
+    for client in (first, second, other):
+        client.get_received()
+
+    first.emit("stopwatch_start")
+
+    assert stopwatch_updates(second)[-1]["is_running"] is True
+    assert stopwatch_updates(other) == []
+    for client in (first, second, other):
+        client.disconnect()
+
+
+def test_stopwatch_pause_keeps_elapsed_and_resume_continues(monkeypatch):
+    import app as app_module
+
+    clock = iter([100.0, 103.5, 200.0, 201.0])
+    monkeypatch.setattr(app_module, "clock", lambda: next(clock))
+    room_id = create_room()
+    client = socketio.test_client(app, query_string=f"room_id={room_id}")
+    client.get_received()
+
+    client.emit("stopwatch_start")  # 100.0
+    client.emit("stopwatch_pause")  # 103.5
+    paused = stopwatch_updates(client)[-1]
+    client.emit("stopwatch_start")  # 200.0
+    client.emit("stopwatch_pause")  # 201.0
+
+    assert paused == {"elapsed": 3.5, "is_running": False, "laps": []}
+    assert stopwatch_updates(client)[-1]["elapsed"] == pytest.approx(4.5)
+    client.disconnect()
+
+
+def test_stopwatch_lap_only_while_running_and_reset_only_while_paused(monkeypatch):
+    import app as app_module
+
+    # 操作のたびに時計を1回読む（無視される操作も含む）。
+    clock = iter([9.0, 10.0, 12.0, 15.0, 15.5, 16.0, 17.0])
+    monkeypatch.setattr(app_module, "clock", lambda: next(clock))
+    room_id = create_room()
+    client = socketio.test_client(app, query_string=f"room_id={room_id}")
+    client.get_received()
+
+    client.emit("stopwatch_lap")  # 9.0、止まっているので無視される
+    assert stopwatch_updates(client) == []
+
+    client.emit("stopwatch_start")  # 10.0
+    client.emit("stopwatch_lap")  # 12.0
+    client.emit("stopwatch_lap")  # 15.0
+    client.emit("stopwatch_reset")  # 15.5、動いているので無視される
+    assert stopwatch_updates(client)[-1]["laps"] == [2.0, 5.0]
+
+    client.emit("stopwatch_pause")  # 16.0
+    client.emit("stopwatch_reset")  # 17.0
+    assert stopwatch_updates(client)[-1] == {"elapsed": 0.0, "is_running": False, "laps": []}
+    client.disconnect()
+
+
+def test_room_with_running_stopwatch_is_not_removed_by_cleanup():
+    room_id = create_room()
+    rooms[room_id]["last_activity"] = datetime.now() - timedelta(hours=2)
+    rooms[room_id]["stopwatch"]["is_running"] = True
+
+    cleanup_rooms()
+
+    assert room_id in rooms
