@@ -55,6 +55,12 @@ jobs:
         run: |
           echo "${{ secrets.HARBOR_IP }} harbor.accordlab" | sudo tee -a /etc/hosts
 
+      - name: Trust Harbor certificate
+        run: |
+          sudo install -D -m 0644 .github/harbor.crt /etc/docker/certs.d/harbor.accordlab/ca.crt
+          sudo install -m 0644 .github/harbor.crt /usr/local/share/ca-certificates/harbor-accordlab.crt
+          sudo update-ca-certificates
+
       - name: Configure Docker for insecure registry
         run: |
           echo '{"insecure-registries": ["harbor.accordlab"]}' | sudo tee /etc/docker/daemon.json

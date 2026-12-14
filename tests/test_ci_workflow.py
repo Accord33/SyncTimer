@@ -27,3 +27,5 @@ def test_publish_workflow_uses_the_media_server_tailscale_harbor_connection_patt
     assert "HARBOR_IP" in workflow
     assert '"insecure-registries": ["harbor.accordlab"]' in workflow
     assert "docker login harbor.accordlab" in workflow
+    assert "/etc/docker/certs.d/harbor.accordlab/ca.crt" in workflow
+    assert (WORKFLOW.parents[1] / "harbor.crt").is_file()
