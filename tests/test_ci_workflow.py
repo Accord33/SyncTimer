@@ -22,7 +22,7 @@ def test_publish_workflow_requires_tests_and_pushes_sha_and_main_latest_tags():
 def test_publish_workflow_uses_the_media_server_tailscale_harbor_connection_pattern():
     workflow = WORKFLOW.read_text(encoding="utf-8")
 
-    assert "tailscale/github-action@v2" in workflow
+    assert "tailscale/github-action@v4" in workflow
     assert "tags: tag:ci" in workflow
     assert "HARBOR_IP" in workflow
     assert '"insecure-registries": ["harbor.accordlab"]' in workflow
